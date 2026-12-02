@@ -3,6 +3,9 @@ from rdkit import Chem
 from rdkit.Chem import AllChem, rdDepictor, rdMolAlign, rdMolTransforms
 
 BOND = {"single": Chem.BondType.SINGLE, "double": Chem.BondType.DOUBLE, "triple": Chem.BondType.TRIPLE}
+# "ionic" isn't in BOND on purpose: an ionic bond shares no electrons, so RDKit sees the two ions as
+# separate pieces (each with its own charge), and the attraction between them is handled by us (see ionic helpers)
+ION_DISTANCE = 2.6  # angstroms between a + ion and the - ion it's attracted to (NaCl is ~2.8, NaF ~2.3)
 
 KJ_PER_KCAL = 4.184
 MAX_SHAPES = 5            # don't overwhelm the list
@@ -159,7 +162,7 @@ def _axial_equatorial(mol, pos, ring, normal, app_id):
     return bonds
 
 
-def generate_conformers(m, app_id, attempts=30):
+def generate_conformers(m, app_id, attempts=30, ionic_pairs=()):
     # finds the different stable 3D shapes (conformers) the molecule can take, most stable first.
     # how: make lots of starting guesses, let the force field relax each one "downhill" into a stable
     # shape, then group the results that ended up as the same shape and keep one of each.
@@ -174,6 +177,8 @@ def generate_conformers(m, app_id, attempts=30):
     else:
         results = AllChem.UFFOptimizeMoleculeConfs(m3, maxIters=2000)   # fallback for elements MMFF doesn't know
     energies = {cid: results[i][1] * KJ_PER_KCAL for i, cid in enumerate(conf_ids)}
+    for cid in conf_ids:
+        _place_ions(m3, cid, ionic_pairs)  # ionic compounds: put each ion next to the one it's attracted to
     order = sorted(conf_ids, key=lambda cid: energies[cid])
     best_energy = energies[order[0]]
 
@@ -240,6 +245,109 @@ def generate_conformers(m, app_id, attempts=30):
     return shapes
 
 
+# ---------- ionic bonds ----------
+
+def _split_bonds(bonds):
+    # covalent bonds go into RDKit's molecule; ionic ones are kept to the side
+    covalent = [b for b in bonds if b.bondType.value != "ionic"]
+    ionic = [b for b in bonds if b.bondType.value == "ionic"]
+    return covalent, ionic
+
+
+def _ionic_errors(atoms, ionic):
+    # an ionic bond only makes sense between a + ion and a - ion, and the whole thing should be neutral
+    # (like Na+ with Cl-, or 2 Na+ with O2-). the app already only lets you make sensible ones, this double-checks
+    if not ionic:
+        return []
+    charge = {a.idAtom: a.charge for a in atoms}
+    symbol = {a.idAtom: a.name for a in atoms}
+    errors = []
+    for b in ionic:
+        q1, q2 = charge.get(b.idAtom1, 0), charge.get(b.idAtom2, 0)
+        if q1 * q2 >= 0:
+            errors.append({"atomId": b.idAtom1 if q1 >= 0 else b.idAtom2,
+                           "message": f"An ionic bond needs a + ion and a - ion, but {symbol[b.idAtom1]} and "
+                                      f"{symbol[b.idAtom2]} aren't oppositely charged"})
+    total = sum(charge.values())
+    if total != 0:
+        sign = "+" if total > 0 else "-"
+        need = "negative" if total > 0 else "positive"
+        errors.append({"atomId": None,
+                       "message": f"The charges don't balance (total {sign}{abs(total)}). "
+                                  f"Add another {need} ion, or change a charge."})
+    return errors
+
+
+def _sphere_directions(n=60):
+    # n directions spread evenly over a sphere
+    golden = np.pi * (3 - np.sqrt(5))
+    out = []
+    for i in range(n):
+        y = 1 - 2 * (i + 0.5) / n
+        r = np.sqrt(max(0.0, 1 - y * y))
+        out.append(np.array([np.cos(golden * i) * r, y, np.sin(golden * i) * r]))
+    return out
+
+
+def _place_ions(mol, conf_id, ionic_pairs):
+    # RDKit puts separate pieces (like Na+ and an acetate ion) wherever. this moves each ion so it sits
+    # ION_DISTANCE away from the ion it's attracted to, on the outside of that ion and not bumping into
+    # anything already placed. it starts from the biggest piece and works outward along the ionic bonds.
+    if not ionic_pairs:
+        return
+    conf = mol.GetConformer(conf_id)
+    pos = conf.GetPositions()
+    frags = Chem.GetMolFrags(mol)
+    frag_of = {i: f for f, members in enumerate(frags) for i in members}
+    start = max(range(len(frags)), key=lambda f: len(frags[f]))
+    placed, queue = {start}, [start]
+    while queue:
+        f = queue.pop(0)
+        for a, b in ionic_pairs:
+            for here, there in ((a, b), (b, a)):
+                g = frag_of[there]
+                if frag_of[here] != f or g in placed:
+                    continue
+                # "outward": from the middle of this piece through the atom the other ion is attracted to
+                outward = pos[here] - pos[list(frags[f])].mean(axis=0)
+                if np.linalg.norm(outward) < 1e-6:
+                    outward = np.array([1.0, 0.0, 0.0])  # a single-atom ion has no "outside", any way works
+                outward /= np.linalg.norm(outward)
+                # (not counting `here` itself: the new ion is supposed to sit right next to it)
+                placed_atoms = [i for i in range(len(pos)) if frag_of[i] in placed and i != here]
+                moving = list(frags[g])
+                shape = pos[moving] - pos[there]  # the other ion's shape, relative to its bonding atom
+                best = None
+                for d in [outward] + _sphere_directions():
+                    spot = shape + pos[here] + d * ION_DISTANCE
+                    if placed_atoms:
+                        gaps = np.linalg.norm(spot[:, None, :] - pos[placed_atoms][None, :, :], axis=2)
+                        room = min(float(gaps.min()), 3.5)
+                    else:
+                        room = 3.5  # nothing else placed yet (like NaCl: just two single-atom ions), so any spot is fine
+                    # first: room around it (enough to not bump anything), then: as close to "outward" as possible
+                    score = (room, float(np.dot(d, outward)))
+                    if best is None or score > best[0]:
+                        best = (score, spot)
+                pos[moving] = best[1]
+                placed.add(g)
+                queue.append(g)
+    for i, p in enumerate(pos):
+        conf.SetAtomPosition(i, p.tolist())
+
+
+def _ions(mol, app_id, has_ionic):
+    # every charged piece of an ionic compound, so the diagram can draw brackets around it: [Na]+ [Cl]-
+    if not has_ionic:
+        return []
+    ions = []
+    for members in Chem.GetMolFrags(mol):
+        charge = sum(mol.GetAtomWithIdx(i).GetFormalCharge() for i in members)
+        if charge:
+            ions.append({"atomIds": [app_id[i] for i in members], "charge": int(charge)})
+    return ions
+
+
 def _centered_points(mol, app_ids, include_hydrogen_counts=False):
     # 2D coordinates for every atom, shifted so the diagram is centered on (0, 0)
     pos = mol.GetConformer().GetPositions()
@@ -271,10 +379,84 @@ def _mark_straight_carbons(points, mol, app_ids):
     return points
 
 
-def generate_diagrams(m, app_id):
+ION_GAP_2D = 2.0  # room between neighboring ions in the flat diagrams (a normal bond is 1.5 long)
+
+
+def _space_out_ions_2d(mol, ionic_pairs):
+    # RDKit packs separate ions close together in 2D (Na+ and Cl- end up only 1.0 apart), which leaves
+    # no room for the labels, the lone-pair dots and the dashed line. this lines the ions up in a row
+    # with room between them, the ion with the most partners in the middle: Cl- Ca2+ Cl-, Na+ O2- Na+.
+    # every ion is moved so its ionic atom sits at the same height as the others
+    if not ionic_pairs or mol.GetNumConformers() == 0:
+        return
+    conf = mol.GetConformer()
+    pos = conf.GetPositions()
+    frags = Chem.GetMolFrags(mol)
+    frag_of = {i: f for f, members in enumerate(frags) for i in members}
+    links = {f: [] for f in range(len(frags))}
+    ion_atom = {}  # each piece's atom that's part of an ionic bond (lined up at the same height)
+    for a, b in ionic_pairs:
+        fa, fb = frag_of[a], frag_of[b]
+        if fa == fb:
+            continue
+        links[fa].append(fb)
+        links[fb].append(fa)
+        ion_atom.setdefault(fa, a)
+        ion_atom.setdefault(fb, b)
+
+    unplaced = set(f for f in links if links[f])
+    row_y = 0.0
+    while unplaced:
+        # one group of ions connected to each other: the one with the most partners (then the biggest) goes in the middle
+        center = max(unplaced, key=lambda f: (len(links[f]), len(frags[f]), -f))
+        row, placed, queue, go_right = [center], {center}, [center], True
+        while queue:
+            f = queue.pop(0)
+            for g in links[f]:
+                if g in placed:
+                    continue
+                if go_right:
+                    row.append(g)
+                else:
+                    row.insert(0, g)
+                go_right = not go_right
+                placed.add(g)
+                queue.append(g)
+        unplaced -= placed
+
+        cursor, tallest = 0.0, 0.0
+        center_at = row.index(center)
+        for k, f in enumerate(row):
+            members = list(frags[f])
+            anchor = ion_atom.get(f, members[0])
+            # bigger ions (like acetate) get flipped so their ionic atom faces their partner:
+            # ions right of the middle want it on their left side, ions left of the middle on their right
+            xs = pos[members, 0]
+            middle = (xs.min() + xs.max()) / 2
+            if k == center_at:
+                wants_left = center_at > 0 and center_at == len(row) - 1  # only a partner on the left
+                wants_right = center_at == 0 and len(row) > 1             # only a partner on the right
+            else:
+                wants_left, wants_right = k > center_at, k < center_at
+            if (wants_left and pos[anchor, 0] > middle) or (wants_right and pos[anchor, 0] < middle):
+                pos[members, 0] = 2 * middle - pos[members, 0]
+            dx = cursor - pos[members, 0].min()
+            dy = row_y - pos[anchor, 1]
+            pos[members, 0] += dx
+            pos[members, 1] += dy
+            cursor = pos[members, 0].max() + ION_GAP_2D
+            tallest = max(tallest, pos[members, 1].max() - pos[members, 1].min())
+        row_y -= tallest + ION_GAP_2D  # the next group of ions (if any) goes underneath
+
+    for i, p in enumerate(pos):
+        conf.SetAtomPosition(i, [float(p[0]), float(p[1]), 0.0])
+
+
+def generate_diagrams(m, app_id, ionic_pairs=()):
     # Lewis structure: every atom (including H) laid out flat
     lewis = Chem.Mol(m)
     rdDepictor.Compute2DCoords(lewis)
+    _space_out_ions_2d(lewis, ionic_pairs)
 
     # bond-line structure: hydrogens removed, carbons become corners of the zigzag
     skeletal = Chem.Mol(m)
@@ -283,6 +465,11 @@ def generate_diagrams(m, app_id):
     skeletal = Chem.RemoveHs(skeletal)
     rdDepictor.Compute2DCoords(skeletal)
     skeletal_ids = {a.GetIdx(): a.GetIntProp("appId") for a in skeletal.GetAtoms()}
+    # same spacing for ions in bond-line (atoms are renumbered after removing H's, so match them by app id)
+    new_index = {app: i for i, app in skeletal_ids.items()}
+    skeletal_pairs = [(new_index[app_id[a]], new_index[app_id[b]]) for a, b in ionic_pairs
+                      if app_id[a] in new_index and app_id[b] in new_index]
+    _space_out_ions_2d(skeletal, skeletal_pairs)
 
     return {
         "lewis": _centered_points(lewis, app_id),
@@ -291,6 +478,7 @@ def generate_diagrams(m, app_id):
     }
 
 def validate_molecule(atoms, bonds):
+    covalent, ionic = _split_bonds(bonds)
     mol = Chem.RWMol()
     idx = {}
     for a in atoms:
@@ -298,12 +486,14 @@ def validate_molecule(atoms, bonds):
         atom.SetNoImplicit(True)
         atom.SetFormalCharge(a.charge)
         idx[a.idAtom] = mol.AddAtom(atom)
-    for b in bonds:
+    for b in covalent:
         mol.AddBond(idx[b.idAtom1], idx[b.idAtom2], BOND[b.bondType.value])
+    ionic_pairs = [(idx[b.idAtom1], idx[b.idAtom2]) for b in ionic]
 
     app_id = {v: k for k, v in idx.items()}
     errors = [{"atomId": app_id.get(p.GetAtomIdx()), "message": p.Message()}
               for p in Chem.DetectChemistryProblems(mol)]
+    errors += _ionic_errors(atoms, ionic)
     if errors:
         return {"valid": False, "errors": errors}
 
@@ -315,13 +505,19 @@ def validate_molecule(atoms, bonds):
                            "message": f"{atom.GetSymbol()} still has open bonds"})
     if errors:
         return {"valid": False, "errors": errors}
-    shapes = generate_conformers(m, app_id)
+    shapes = generate_conformers(m, app_id, ionic_pairs=ionic_pairs)
+    diagram = generate_diagrams(m, app_id, ionic_pairs)
+    ions = _ions(m, app_id, bool(ionic))  # ionic compounds: which atoms make up each ion (for the brackets)
+    diagram["ions"] = ions
+    for shape in shapes:
+        if shape["diagram"] is not None:
+            shape["diagram"]["ions"] = ions
     return {
         "valid": True,
         "errors": [],
         "positions": shapes[0]["positions"] if shapes else None,  # the most stable shape (what the app snaps to)
         "conformers": shapes,                                       # every distinct shape, most stable first
-        "diagram": generate_diagrams(m, app_id),
+        "diagram": diagram,
     }
 
 def suggest_hydrogens(atoms, bonds):
@@ -338,6 +534,8 @@ def suggest_hydrogens(atoms, bonds):
         atom.SetFormalCharge(a.charge)
         idx[a.idAtom] = mol.AddAtom(atom)
     for b in bonds:
+        if b.bondType.value == "ionic":
+            continue  # ionic bonds share no electrons, so they don't fill any open bonds
         mol.AddBond(idx[b.idAtom1], idx[b.idAtom2], BOND[b.bondType.value])
     app_id = {v: k for k, v in idx.items()}
 

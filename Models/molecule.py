@@ -3,10 +3,10 @@ from sqlalchemy.orm import relationship
 from database import Base
 
 class Molecule(Base):
-    __tablename__ = "Molecule"
+    __tablename__ = "molecule"
 
     idMolecule = Column(Integer, primary_key=True, index=True)
-    idUser = Column(Integer, ForeignKey("User.idUser"))
+    idUser = Column(Integer, ForeignKey("user.idUser"))
     name = Column(String(100))
 
     user = relationship("User", back_populates="molecules")

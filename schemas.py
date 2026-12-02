@@ -62,6 +62,7 @@ class BondType(str, Enum):
     single = "single"
     double = "double"
     triple = "triple"
+    ionic = "ionic"  # an attraction between a + ion and a - ion (no shared electrons)
 
 class BondBase(BaseModel):
     idAtom1: int | None = None
