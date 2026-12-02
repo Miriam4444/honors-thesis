@@ -147,6 +147,13 @@ struct MoleculeBuilderView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 8)
+        //the electron-transfer animation pops up here right after an ionic bond is made
+        .overlay(alignment: .top) {
+            IonFormationPopup(viewModel: viewModel)
+                .frame(maxWidth: 360)
+                .padding(.top, 44)
+                .padding(.horizontal, 12)
+        }
     }
     #else
     private var moleculeArea: some View { EmptyView() } // the molecule lives in the floating space instead
@@ -172,6 +179,10 @@ struct MoleculeBuilderView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(viewModel.isDeleteMode ? .red : .gray)
+
+                    //+ / - charge tools
+                    ChargeToolButton(viewModel: viewModel, change: +1)
+                    ChargeToolButton(viewModel: viewModel, change: -1)
 
                     //what dragging moves
                     Picker("Drag moves", selection: $viewModel.moveMode) {

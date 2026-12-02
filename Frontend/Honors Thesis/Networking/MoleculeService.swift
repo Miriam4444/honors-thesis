@@ -19,7 +19,7 @@ private struct UserNoteCreatedResponse: Decodable { let idUserNotes: Int }
 private struct MessageResponse: Decodable { let message: String }
 
 //what gets sent to /molecules/validate
-private struct ValidateAtom: Encodable { let idAtom: Int; let name: String }
+private struct ValidateAtom: Encodable { let idAtom: Int; let name: String; let charge: Int }
 private struct ValidateBond: Encodable { let idAtom1: Int; let idAtom2: Int; let bondType: BondType }
 private struct ValidateRequest: Encodable { let atoms: [ValidateAtom]; let bonds: [ValidateBond] }
 
@@ -135,7 +135,7 @@ struct MoleculeService {
         try await APIClient.post(
             "molecules/validate",
             body: ValidateRequest(
-                atoms: atoms.map { ValidateAtom(idAtom: $0.idAtom, name: $0.name) },
+                atoms: atoms.map { ValidateAtom(idAtom: $0.idAtom, name: $0.name, charge: $0.charge) },
                 bonds: bonds.map { ValidateBond(idAtom1: $0.idAtom1, idAtom2: $0.idAtom2, bondType: $0.bondType) }
             )
         )
@@ -146,7 +146,7 @@ struct MoleculeService {
         try await APIClient.post(
             "molecules/add-hydrogens",
             body: ValidateRequest(
-                atoms: atoms.map { ValidateAtom(idAtom: $0.idAtom, name: $0.name) },
+                atoms: atoms.map { ValidateAtom(idAtom: $0.idAtom, name: $0.name, charge: $0.charge) },
                 bonds: bonds.map { ValidateBond(idAtom1: $0.idAtom1, idAtom2: $0.idAtom2, bondType: $0.bondType) }
             )
         )
@@ -200,7 +200,8 @@ struct MoleculeService {
                     name: atom.name,
                     xcoord: atom.xcoord,
                     ycoord: atom.ycoord,
-                    zcoord: atom.zcoord
+                    zcoord: atom.zcoord,
+                    charge: atom.charge
                 )
             )
             databaseAtomID[atom.idAtom] = created.idAtom

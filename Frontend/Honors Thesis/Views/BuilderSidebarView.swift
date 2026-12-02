@@ -41,6 +41,7 @@ struct BuilderSidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if showsMoleculeControls {
+                IonFormationPopup(viewModel: viewModel) //vision pro: the electron-transfer animation shows up here
                 moleculeControls
                 Divider()
                 sectionTitle("Edit")
@@ -78,7 +79,7 @@ struct BuilderSidebarView: View {
             // MARK: bonds
             sectionTitle("Bonds")
             HStack(spacing: 6) {
-                ForEach([BondType.single, .double, .triple], id: \.self) { type in
+                ForEach(BondType.covalent, id: \.self) { type in
                     Button {
                         viewModel.toggleBondType(type) //tap again to turn it off
                     } label: {
@@ -91,6 +92,20 @@ struct BuilderSidebarView: View {
                     .buttonStyle(.plain)
                 }
             }
+            //ionic gets its own full-width button under the covalent ones (dashed line = no shared electrons)
+            Button {
+                viewModel.toggleBondType(.ionic)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("- - -").font(.caption.bold())
+                    Text("Ionic")
+                }
+                .font(.callout)
+                .frame(width: 180, height: 36)
+                .background(viewModel.selectedBondType == .ionic ? Color.green.opacity(0.45) : Color.gray.opacity(0.2))
+                .cornerRadius(8)
+            }
+            .buttonStyle(.plain)
 
             // MARK: shapes (only when the molecule can take more than one stable 3D shape)
             if viewModel.hasMultipleShapes {

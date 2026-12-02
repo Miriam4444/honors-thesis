@@ -17,6 +17,7 @@ struct BuilderToolbarView: View {
             VStack(alignment: .leading, spacing: 10) {
                 deleteButton
                     .frame(maxWidth: .infinity)
+                chargeButtons
                 moveModePicker
                 statusText
             }
@@ -24,6 +25,7 @@ struct BuilderToolbarView: View {
             VStack(spacing: 10) {
                 HStack(spacing: 14) {
                     deleteButton
+                    chargeButtons
                     moveModePicker
                         .frame(width: 240)
                 }
@@ -43,6 +45,14 @@ struct BuilderToolbarView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(viewModel.isDeleteMode ? .red : .gray)
+    }
+
+    //+ / - charge tools: pick one, then tap atoms to make them more positive / negative
+    private var chargeButtons: some View {
+        HStack(spacing: 8) {
+            ChargeToolButton(viewModel: viewModel, change: +1)
+            ChargeToolButton(viewModel: viewModel, change: -1)
+        }
     }
 
     private var moveModePicker: some View {
@@ -70,6 +80,24 @@ struct BuilderToolbarView: View {
         case .invalid: return .red
         case .notChecked: return .secondary
         }
+    }
+}
+
+//one charge tool button. used here and in the iPhone controls
+struct ChargeToolButton: View {
+    @ObservedObject var viewModel: MoleculeBuilderVM
+    let change: Int //+1 or -1
+
+    var body: some View {
+        let isOn = viewModel.chargeTool == change
+        Button {
+            viewModel.toggleChargeTool(change)
+        } label: {
+            Image(systemName: change > 0 ? "plus.circle" : "minus.circle")
+                .accessibilityLabel(change > 0 ? "Add positive charge" : "Add negative charge")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(isOn ? (change > 0 ? .orange : .blue) : .gray)
     }
 }
 

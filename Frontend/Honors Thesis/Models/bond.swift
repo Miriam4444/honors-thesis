@@ -9,6 +9,10 @@ enum BondType: String, Codable, Hashable {
     case single
     case double
     case triple
+    case ionic //a + ion attracted to a - ion: no shared electrons, drawn as a dashed line
+
+    //the covalent ones (the bond buttons show these, plus Ionic separately)
+    static let covalent: [BondType] = [.single, .double, .triple]
 }
 
 struct Bond: Codable {

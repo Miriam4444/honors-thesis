@@ -35,6 +35,7 @@ enum ElectronLayout {
         case .single: return 1
         case .double: return 2
         case .triple: return 3
+        case .ionic: return 0 //ionic bonds don't share electrons (the charge already counts the moved ones)
         }
     }
 
@@ -44,8 +45,7 @@ enum ElectronLayout {
         let bondOrderSum = bonds
             .filter { $0.idAtom1 == atom.idAtom || $0.idAtom2 == atom.idAtom }
             .reduce(0) { $0 + bondOrder($1.bondType) }
-        let charge = 0 //TODO: use atom.charge once the Swift Atom has a charge field
-        let nonbonding = max(0, valence - bondOrderSum - charge)
+        let nonbonding = max(0, valence - bondOrderSum - atom.charge) //Na+ has 0 left, Cl- has 8
 
         let sides = (atom.name == "H" || atom.name == "He") ? 1 : 4
         let freeSides = max(0, sides - bondOrderSum)

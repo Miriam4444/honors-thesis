@@ -14,31 +14,71 @@ struct DiagramView: View {
 
     @State private var morphStart = Date() //when the current morph started playing
     private let duration: Double = 1.4
+    @State private var showingIons = false //the "Ions" tab: replays the electron transfer for ionic compounds
+
+    //the tabs at the top: Lewis and Bond-line morph the molecule, Ions plays the electron transfer
+    private enum Tab: String, CaseIterable, Identifiable {
+        case lewis = "Lewis"
+        case bondLine = "Bond-line"
+        case ions = "Ions"
+        var id: String { rawValue }
+    }
+
+    private var tabs: [Tab] {
+        viewModel.hasIonicBonds ? Tab.allCases : [.lewis, .bondLine] //"Ions" only when there's an ionic bond
+    }
+
+    private var isShowingIons: Bool {
+        showingIons && viewModel.hasIonicBonds
+    }
+
+    private var selectedTab: Binding<Tab> {
+        Binding(
+            get: { isShowingIons ? .ions : (viewModel.diagramKind == .lewis ? .lewis : .bondLine) },
+            set: { tab in
+                switch tab {
+                case .ions:
+                    showingIons = true
+                    morphStart = Date()
+                case .lewis:
+                    showingIons = false
+                    viewModel.diagramKind = .lewis
+                case .bondLine:
+                    showingIons = false
+                    viewModel.diagramKind = .bondLine
+                }
+            }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Picker("Diagram", selection: $viewModel.diagramKind) {
-                    ForEach(DiagramKind.allCases) { kind in
-                        Text(kind.rawValue).tag(kind)
+                Picker("Diagram", selection: selectedTab) {
+                    ForEach(tabs) { tab in
+                        Text(tab.rawValue).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 240)
+                .frame(maxWidth: tabs.count == 3 ? 320 : 240)
 
                 Button {
                     morphStart = Date() //replay
                 } label: {
                     Label("Replay", systemImage: "play.fill")
                 }
-                .disabled(!viewModel.canShowDiagram)
+                .disabled(!viewModel.canShowDiagram && !isShowingIons)
             }
 
             AxialEquatorialControls(viewModel: viewModel) //only shows up for chair cyclohexane
                 .frame(maxWidth: 400)
 
 
-            if let layouts = viewModel.currentDiagram, viewModel.canShowDiagram {
+            if isShowingIons, let formation = viewModel.ionFormation() {
+                //(works before validating too: it only needs the ionic bonds and charges)
+                IonFormationView(formation: formation, start: morphStart)
+                    .padding(.bottom, 8)
+            } else if let layouts = viewModel.currentDiagram, viewModel.canShowDiagram {
                 //redraws every frame; progress goes 0 -> 1 over `duration` seconds after morphStart
                 TimelineView(.animation) { timeline in
                     let elapsed = timeline.date.timeIntervalSince(morphStart)
@@ -163,19 +203,20 @@ private struct DiagramDrawing: View {
                     //the ball's own symbol fades out with it
                     var faded = context
                     faded.opacity = Double(1 - p)
-                    faded.draw(Text(atom.name).font(.headline).foregroundStyle(Elements.labelColor(for: atom.name)), at: point)
+                    faded.draw(Text(Elements.label(for: atom)).font(.headline).foregroundStyle(Elements.labelColor(for: atom.name)), at: point)
                 }
 
                 //the diagram's label: every atom in Lewis, only non-carbon atoms (with their H's) in bond-line
                 let label: String?
                 switch kind {
                 case .lewis:
-                    label = atom.name
+                    label = Elements.label(for: atom) //with its charge: Na⁺, Cl⁻
                 case .bondLine:
                     if keptHydrogens.contains(atom.idAtom) {
                         label = "H" //kept so you can see its axial/equatorial bond
-                    } else if atom.name != "C", let skeletalPoint = skeletal[atom.idAtom] {
-                        label = atom.name + hydrogenSuffix(skeletalPoint.hydrogens ?? 0)
+                    } else if (atom.name != "C" || atom.charge != 0), let skeletalPoint = skeletal[atom.idAtom] {
+                        //charged atoms are always written, even carbons
+                        label = atom.name + hydrogenSuffix(skeletalPoint.hydrogens ?? 0) + Elements.chargeText(atom.charge)
                     } else {
                         label = nil
                     }
@@ -259,6 +300,7 @@ private struct DiagramDrawing: View {
         let length = (dx * dx + dy * dy).squareRoot()
         guard length > 0.5 else { return }
         let side = CGPoint(x: -dy / length, y: dx / length) //sideways, to space out double/triple lines
+        //(ionic bonds have order 0, so no line: Lewis diagrams show ions side by side instead)
         let count = ElectronLayout.bondOrder(type)
         for line in 0..<count {
             let offset = (CGFloat(line) - CGFloat(count - 1) / 2) * 6
@@ -276,6 +318,8 @@ private struct DiagramDrawing: View {
                   !electrons.isEmpty else { continue }
             let center = SIMD3<Float>(Float(point.x), Float(point.y), 0)
             let bondDirections: [SIMD3<Float>] = bonds.compactMap { bond in
+                //only covalent bonds take up a side: an ionic bond shares no electrons, so Cl- keeps all 4 (:Cl:)
+                guard bond.bondType != .ionic else { return nil }
                 let otherID: Int
                 if bond.idAtom1 == atom.idAtom {
                     otherID = bond.idAtom2
@@ -287,21 +331,27 @@ private struct DiagramDrawing: View {
                 guard let other = shown[otherID] else { return nil }
                 return SIMD3(Float(other.x), Float(other.y), 0) - center
             }
+            let distance: Float = 19
+            //wider labels ("Cl⁻", "NH₂") need the left/right dots pushed out so they don't sit on the letters
+            let push = Float(max(0, Elements.label(for: atom).count - 1)) * 5
             let dots = ElectronLayout.dotPositions(
                 center: center,
                 bondDirections: bondDirections,
                 electrons: electrons,
-                distance: 19,
-                pairSpacing: 10, //wide enough that the two outlined dots don't overlap
+                distance: distance,
+                pairSpacing: 8,
                 candidates: ElectronLayout.screenDirections,
                 sideways: SIMD3(0, 0, 1)
-            )
+            ).map { spot -> SIMD3<Float> in
+                let sideways = spot.x - center.x
+                guard abs(sideways) > distance * 0.5 else { return spot }
+                return spot + SIMD3(sideways > 0 ? push : -push, 0, 0)
+            }
             for dot in dots {
-                //same color as its atom, with a black border so light colors (like H) still show up
-                let r: CGFloat = 3.5
+                //plain dots, the same color as the letters, like a textbook Lewis structure
+                let r: CGFloat = 3
                 let circle = Path(ellipseIn: CGRect(x: CGFloat(dot.x) - r, y: CGFloat(dot.y) - r, width: r * 2, height: r * 2))
-                context.fill(circle, with: .color(Elements.color(for: atom.name)))
-                context.stroke(circle, with: .color(.black), lineWidth: 1)
+                context.fill(circle, with: .color(.primary))
             }
         }
     }

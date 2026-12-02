@@ -10,6 +10,12 @@ import SwiftUI
 
 struct DiagramPanelView: View {
     @ObservedObject var viewModel: MoleculeBuilderVM
+    @State private var showingIons = false //the "Ions" option: the electron-transfer replay
+    @State private var ionStart = Date()
+
+    private var isShowingIons: Bool {
+        showingIons && viewModel.hasIonicBonds
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -30,10 +36,28 @@ struct DiagramPanelView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(isShowingIons)
+
+            //ionic compounds: watch the electrons move from the metal to the nonmetal (and replay it)
+            if viewModel.hasIonicBonds {
+                Toggle("Show ion formation", isOn: $showingIons)
+                    .onChange(of: showingIons) { _, isOn in
+                        if isOn { ionStart = Date() }
+                    }
+            }
 
             AxialEquatorialControls(viewModel: viewModel)
 
-            if viewModel.canShowDiagram {
+            if isShowingIons, let formation = viewModel.ionFormation() {
+                IonFormationView(formation: formation, start: ionStart)
+                    .frame(height: 260)
+                Button {
+                    ionStart = Date()
+                } label: {
+                    Label("Replay", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+            } else if viewModel.canShowDiagram {
                 HStack(spacing: 12) {
                     Button {
                         viewModel.playDiagram()

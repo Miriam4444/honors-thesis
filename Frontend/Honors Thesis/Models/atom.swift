@@ -12,6 +12,31 @@ struct Atom: Codable {
     let xcoord: Float
     let ycoord: Float
     let zcoord: Float
+    var charge: Int = 0 //+1 for Na+, -1 for Cl-, 0 for most atoms
+
+    //a copy of this atom at a new spot (keeps its charge and everything else)
+    func moved(to x: Float, _ y: Float, _ z: Float) -> Atom {
+        Atom(idAtom: idAtom, idMolecule: idMolecule, name: name, xcoord: x, ycoord: y, zcoord: z, charge: charge)
+    }
+
+    //a copy of this atom with a different charge
+    func withCharge(_ newCharge: Int) -> Atom {
+        Atom(idAtom: idAtom, idMolecule: idMolecule, name: name, xcoord: xcoord, ycoord: ycoord, zcoord: zcoord, charge: newCharge)
+    }
+}
+
+//reading atoms from the backend: molecules saved before charges existed don't have one, so it's 0
+extension Atom {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        idAtom = try c.decode(Int.self, forKey: .idAtom)
+        idMolecule = try c.decodeIfPresent(Int.self, forKey: .idMolecule)
+        name = try c.decode(String.self, forKey: .name)
+        xcoord = try c.decode(Float.self, forKey: .xcoord)
+        ycoord = try c.decode(Float.self, forKey: .ycoord)
+        zcoord = try c.decode(Float.self, forKey: .zcoord)
+        charge = try c.decodeIfPresent(Int.self, forKey: .charge) ?? 0
+    }
 }
 
 struct AtomCreate: Codable {
@@ -20,6 +45,7 @@ struct AtomCreate: Codable {
     let xcoord: Float
     let ycoord: Float
     let zcoord: Float
+    var charge: Int = 0
 }
 
 //extension Atom {

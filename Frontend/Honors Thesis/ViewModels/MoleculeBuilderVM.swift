@@ -58,6 +58,9 @@ class MoleculeBuilderVM: ObservableObject {
     @Published var problemAtomIDs: Set<Int> = [] //atoms the backend flagged, so the view can highlight them
     private var validationRun = 0 //bumps on every edit so an old result can't unlock save
     @Published var isDeleteMode = false //when on, tapping an atom or bond removes it
+    @Published var chargeTool: Int? = nil
+    //the electron-transfer animation that pops up right after you make an ionic bond (nil = not showing)
+    @Published var ionFormationPopup: IonFormation? = nil //+1 or -1 when the "+" / "-" charge tool is on: tapping an atom changes its charge
     @Published var showNotesPanel = false //the notes panel next to the sidebar (vision pro)
 
     // MARK: diagrams + electrons
@@ -99,6 +102,8 @@ class MoleculeBuilderVM: ObservableObject {
     //this is just for now bc my frontend isn't connected to my backend yet
     private var nextAtomID = 1
     private var nextBondID = 1
+    //ionic bonds made in this session remember the electrons they moved, so deleting the bond can undo it
+    private var ionicTransfers: [Int: IonicPlan] = [:]
 
     //save only works after a successful validate
     var canSave: Bool {
@@ -289,6 +294,9 @@ class MoleculeBuilderVM: ObservableObject {
         selectedAtomIDsForBonding = []
         selectedBondType = nil
         isDeleteMode = false
+        chargeTool = nil
+        ionicTransfers = [:]
+        ionFormationPopup = nil
         showNotesPanel = false
         showDiagramPanel = false
         panelOffsets = [:]
@@ -385,15 +393,7 @@ class MoleculeBuilderVM: ObservableObject {
     //moving an atom doesn't change the chemistry, so it doesn't reset validation
     func updateAtomPosition(atomID: Int, to position: (x: Float, y: Float, z: Float)) {
         guard let index = atoms.firstIndex(where: { $0.idAtom == atomID }) else { return }
-        let atom = atoms[index]
-        atoms[index] = Atom(
-            idAtom: atom.idAtom,
-            idMolecule: atom.idMolecule,
-            name: atom.name,
-            xcoord: position.x,
-            ycoord: position.y,
-            zcoord: position.z
-        )
+        atoms[index] = atoms[index].moved(to: position.x, position.y, position.z) //(keeps its charge)
     }
 
     //used after a drag: saves the new spot for every atom that moved
@@ -432,7 +432,10 @@ class MoleculeBuilderVM: ObservableObject {
         } else {
             selectedBondType = type
             isDeleteMode = false //can't be bonding and deleting at the same time
-            statusMessage = "\(type.rawValue.capitalized) bond: tap two atoms to connect them"
+            chargeTool = nil
+            statusMessage = type == .ionic
+                ? "Ionic bond: tap a metal (or + ion) and a nonmetal (or - ion)"
+                : "\(type.rawValue.capitalized) bond: tap two atoms to connect them"
         }
         selectedAtomIDsForBonding = []
     }
@@ -443,6 +446,8 @@ class MoleculeBuilderVM: ObservableObject {
         guard !isShowingDiagram else { return } //no editing while it's a diagram
         if isDeleteMode {
             deleteAtom(atomID)
+        } else if let chargeTool {
+            changeCharge(of: atomID, by: chargeTool)
         } else {
             selectAtomForBonding(atomID)
         }
@@ -462,6 +467,7 @@ class MoleculeBuilderVM: ObservableObject {
         isDeleteMode.toggle()
         if isDeleteMode {
             selectedBondType = nil //turn bond mode off so taps don't get confused
+            chargeTool = nil
             selectedAtomIDsForBonding = []
             statusMessage = "Delete mode: tap an atom or bond to remove it"
         } else {
@@ -472,7 +478,9 @@ class MoleculeBuilderVM: ObservableObject {
     //deleting an atom also deletes every bond attached to it (a bond can't point at nothing)
     func deleteAtom(_ atomID: Int) {
         guard let atom = atoms.first(where: { $0.idAtom == atomID }) else { return }
-        let attached = bonds.filter { $0.idAtom1 == atomID || $0.idAtom2 == atomID }.count
+        let attachedBonds = bonds.filter { $0.idAtom1 == atomID || $0.idAtom2 == atomID }
+        let attached = attachedBonds.count
+        for bond in attachedBonds { undoIonicTransfer(of: bond.idBond) } //its partner ion goes back to neutral
         bonds.removeAll { $0.idAtom1 == atomID || $0.idAtom2 == atomID }
         atoms.removeAll { $0.idAtom == atomID }
         selectedAtomIDsForBonding.removeAll { $0 == atomID }
@@ -486,9 +494,12 @@ class MoleculeBuilderVM: ObservableObject {
 
     func deleteBond(_ bondID: Int) {
         guard let bond = bonds.first(where: { $0.idBond == bondID }) else { return }
+        let undid = undoIonicTransfer(of: bondID)
         bonds.removeAll { $0.idBond == bondID }
         moleculeChanged()
-        statusMessage = "Deleted a \(bond.bondType.rawValue) bond"
+        statusMessage = undid
+            ? "Deleted the ionic bond, and the electrons went back"
+            : "Deleted a \(bond.bondType.rawValue) bond"
     }
 
     func selectAtomForBonding(_ atomID: Int) {
@@ -530,6 +541,31 @@ class MoleculeBuilderVM: ObservableObject {
             return
         }
 
+        //covalent bond between a metal and a nonmetal: is it really ionic? (electronegativity difference)
+        var partlyIonicHint: String? = nil
+        if bondType != .ionic {
+            switch covalentCheck(first, second) {
+            case .failure(let reason):
+                statusMessage = reason.message
+                return
+            case .success(let hint):
+                partlyIonicHint = hint
+            }
+        }
+
+        //ionic: only sensible pairs, and making it moves the electrons (Na + Cl -> Na+ and Cl-)
+        var plan: IonicPlan? = nil
+        if bondType == .ionic {
+            switch ionicPlan(first, second) {
+            case .failure(let reason):
+                statusMessage = reason.message
+                return
+            case .success(let ok):
+                plan = ok
+                apply(ok)
+            }
+        }
+
         let newBond = Bond(idBond: nextBondID, //temporary
                            idMolecule: nil, //temporary until this bonds molecule is saved
                            idAtom1: first,
@@ -537,9 +573,240 @@ class MoleculeBuilderVM: ObservableObject {
                            bondType: bondType
         )
         bonds.append(newBond)
+        if let plan { ionicTransfers[newBond.idBond] = plan }
         nextBondID += 1 //temporary until connect to backend
         moleculeChanged()
-        statusMessage = "Added a \(bondType.rawValue) bond"
+        if let plan {
+            statusMessage = describe(plan)
+            showIonFormation(for: plan)
+        } else if let partlyIonicHint {
+            statusMessage = partlyIonicHint
+        } else {
+            statusMessage = "Added a \(bondType.rawValue) bond"
+        }
+    }
+
+    // MARK: - charges + ionic bonds
+
+    //the + / - tools: tap again to turn off. like delete mode, it changes what tapping an atom does
+    func toggleChargeTool(_ change: Int) {
+        if chargeTool == change {
+            chargeTool = nil
+            statusMessage = "Charge tool off"
+        } else {
+            chargeTool = change
+            selectedBondType = nil
+            isDeleteMode = false
+            selectedAtomIDsForBonding = []
+            statusMessage = change > 0 ? "Tap an atom to add + charge" : "Tap an atom to add - charge"
+        }
+    }
+
+    func changeCharge(of atomID: Int, by change: Int) {
+        guard let index = atoms.firstIndex(where: { $0.idAtom == atomID }) else { return }
+        let newCharge = atoms[index].charge + change
+        guard abs(newCharge) <= 4 else {
+            statusMessage = "That's as far as charges go here"
+            return
+        }
+        atoms[index] = atoms[index].withCharge(newCharge)
+        moleculeChanged()
+        let atom = atoms[index]
+        statusMessage = newCharge == 0 ? "\(atom.name) is neutral again" : "\(atom.name) is now \(Elements.label(for: atom))"
+    }
+
+    //what an ionic bond does to the two atoms' charges
+    struct IonicPlan {
+        let cationID: Int   //the + side
+        let anionID: Int    //the - side
+        let cationChange: Int
+        let anionChange: Int
+    }
+
+    struct IonicRefusal: Error {
+        let message: String
+    }
+
+    //how many more electrons an atom wants for a full outer shell (8, or 2 for H).
+    //each covalent bond counts as one shared electron, and a - charge means it already took some
+    private func electronsWanted(by atom: Atom) -> Int {
+        guard let valence = Elements.info(for: atom.name)?.valenceElectrons else { return 0 }
+        let target = atom.name == "H" ? 2 : 8
+        let shared = bonds
+            .filter { ($0.idAtom1 == atom.idAtom || $0.idAtom2 == atom.idAtom) && $0.bondType != .ionic }
+            .reduce(0) { $0 + ElectronLayout.bondOrder($1.bondType) }
+        return max(0, target - (valence - atom.charge + shared))
+    }
+
+    //the rules for a sensible ionic bond between two atoms (in either order):
+    //  - a + ion and a - ion: fine, nothing moves
+    //  - a metal and a nonmetal that wants electrons: the metal hands its outer electrons over
+    //    (as many as the metal usually gives and the nonmetal can take)
+    //  - a metal and a - ion (like the O- in acetate): the metal gives one to balance it
+    //  - a + ion (like NH4+) and a nonmetal: the nonmetal becomes the - ion
+    //  anything else (two metals, two nonmetals, noble gases...) isn't ionic, and the message says why
+    func ionicPlan(_ firstID: Int, _ secondID: Int) -> Result<IonicPlan, IonicRefusal> {
+        guard let a = atoms.first(where: { $0.idAtom == firstID }),
+              let b = atoms.first(where: { $0.idAtom == secondID }) else {
+            return .failure(IonicRefusal(message: "Couldn't find those atoms"))
+        }
+        let pairs = [(a, b), (b, a)]
+
+        //already a + ion and a - ion
+        for (plus, minus) in pairs where plus.charge > 0 && minus.charge < 0 {
+            return .success(IonicPlan(cationID: plus.idAtom, anionID: minus.idAtom, cationChange: 0, anionChange: 0))
+        }
+
+        for (metal, other) in pairs where Elements.isMetal(metal.name) {
+            let canGive = Elements.usualCationCharge(metal.name) - max(metal.charge, 0)
+            if other.charge < 0 {
+                //the other one is already a - ion: the metal gives enough to balance it
+                guard canGive > 0 else {
+                    return .failure(IonicRefusal(message: "\(Elements.label(for: metal)) already gave away its outer electrons"))
+                }
+                let moved = min(canGive, -other.charge)
+                return .success(IonicPlan(cationID: metal.idAtom, anionID: other.idAtom, cationChange: moved, anionChange: 0))
+            }
+            if Elements.anionFormers.contains(other.name) {
+                let wants = electronsWanted(by: other)
+                guard canGive > 0 else {
+                    return .failure(IonicRefusal(message: "\(Elements.label(for: metal)) already gave away its outer electrons"))
+                }
+                guard wants > 0 else {
+                    return .failure(IonicRefusal(message: "\(Elements.label(for: other)) already has a full outer shell, so it can't take more electrons"))
+                }
+                let moved = min(canGive, wants)
+                return .success(IonicPlan(cationID: metal.idAtom, anionID: other.idAtom, cationChange: moved, anionChange: -moved))
+            }
+        }
+
+        //a + ion that isn't a metal (like N in NH4+) with a nonmetal: the nonmetal becomes the - ion
+        for (plus, other) in pairs where plus.charge > 0 && Elements.anionFormers.contains(other.name) && other.charge == 0 {
+            let wants = electronsWanted(by: other)
+            guard wants > 0 else {
+                return .failure(IonicRefusal(message: "\(other.name) already has a full outer shell, so it can't become a - ion"))
+            }
+            return .success(IonicPlan(cationID: plus.idAtom, anionID: other.idAtom, cationChange: 0, anionChange: -min(plus.charge, wants)))
+        }
+
+        //not ionic: say why, so it teaches something
+        let nobleGases: Set<String> = ["He", "Ne", "Ar", "Kr", "Xe", "Rn"]
+        if let noble = [a, b].first(where: { nobleGases.contains($0.name) }) {
+            return .failure(IonicRefusal(message: "\(noble.name) is a noble gas: its shell is already full, so it doesn't form ions"))
+        }
+        if Elements.isMetal(a.name) && Elements.isMetal(b.name) {
+            return .failure(IonicRefusal(message: "Two metals don't form an ionic bond (metals hold together with metallic bonding)"))
+        }
+        if !Elements.isMetal(a.name) && !Elements.isMetal(b.name) {
+            return .failure(IonicRefusal(message: "\(a.name) and \(b.name) would share electrons (covalent), not hand them over. Ionic bonds are between a metal and a nonmetal, or a + ion and a - ion"))
+        }
+        return .failure(IonicRefusal(message: "Those two don't make an ionic bond"))
+    }
+
+    //the textbook rule for a metal bonded to a nonmetal, by electronegativity difference (ΔEN):
+    //  2.0 or more (Na-Cl 2.2, Mg-O 2.1): electrons get handed over, not shared -> refuse, use Ionic instead
+    //  1.5 to 2.0 (Al-Cl 1.6): really in between -> allowed, with a hint that it's partly ionic
+    //  less: a normal covalent bond, nothing to say
+    //(only for metal + nonmetal: H-F is 1.8 but it's a polar covalent bond, not ionic)
+    //success gives back an optional hint for the status line
+    func covalentCheck(_ firstID: Int, _ secondID: Int) -> Result<String?, IonicRefusal> {
+        guard let a = atoms.first(where: { $0.idAtom == firstID }),
+              let b = atoms.first(where: { $0.idAtom == secondID }),
+              Elements.isMetal(a.name) != Elements.isMetal(b.name),
+              let difference = Elements.electronegativityDifference(a.name, b.name) else {
+            return .success(nil)
+        }
+        let shown = String(format: "%.1f", difference)
+        if difference >= 2.0 {
+            return .failure(IonicRefusal(message:
+                "\(a.name) and \(b.name) don't share electrons: their electronegativity difference is \(shown), so this bond is ionic. Use the Ionic bond"))
+        }
+        if difference >= 1.5 {
+            return .success("Added a bond. It's partly ionic: \(a.name) and \(b.name) have an electronegativity difference of \(shown)")
+        }
+        return .success(nil)
+    }
+
+    // MARK: - electron transfer animation
+
+    var hasIonicBonds: Bool {
+        bonds.contains { $0.bondType == .ionic }
+    }
+
+    //pops up the animation for the bond that was just made (only if electrons actually moved)
+    private func showIonFormation(for plan: IonicPlan) {
+        let moved = plan.cationChange
+        guard moved > 0,
+              let cation = atoms.first(where: { $0.idAtom == plan.cationID }),
+              let anion = atoms.first(where: { $0.idAtom == plan.anionID }) else { return }
+        //just these two atoms, with their charges from only this bond (so Ca's 2nd Cl shows Ca+ -> Ca2+)
+        ionFormationPopup = IonFormation(
+            atoms: [cation, anion],
+            bonds: bonds,
+            transfers: [IonTransfer(cationID: cation.idAtom, anionID: anion.idAtom, electrons: moved)]
+        )
+    }
+
+    func dismissIonFormationPopup() {
+        ionFormationPopup = nil
+    }
+
+    //the whole compound for the Diagram tab's "Ions" replay: works out which metal gave how many
+    //electrons to which partner, from the charges. each metal hands out its + charge's worth of
+    //electrons to the - ions it's bonded to, until each one is full (Ca2+ gives 1 to each Cl-)
+    func ionFormation() -> IonFormation? {
+        let ionic = bonds.filter { $0.bondType == .ionic }
+        guard !ionic.isEmpty else { return nil }
+        let charge = Dictionary(uniqueKeysWithValues: atoms.map { ($0.idAtom, $0.charge) })
+        let name = Dictionary(uniqueKeysWithValues: atoms.map { ($0.idAtom, $0.name) })
+
+        var canGive: [Int: Int] = [:]   //electrons each metal still has to hand out
+        var canTake: [Int: Int] = [:]   //electrons each - ion still has room for
+        for (id, q) in charge {
+            if q > 0, Elements.isMetal(name[id] ?? "") { canGive[id] = q }
+            if q < 0 { canTake[id] = -q }
+        }
+
+        var transfers: [IonTransfer] = []
+        for bond in ionic {
+            let first = charge[bond.idAtom1] ?? 0
+            let (cationID, anionID) = first > 0 ? (bond.idAtom1, bond.idAtom2) : (bond.idAtom2, bond.idAtom1)
+            let moved = min(canGive[cationID] ?? 0, canTake[anionID] ?? 0)
+            canGive[cationID, default: 0] -= moved
+            canTake[anionID, default: 0] -= moved
+            transfers.append(IonTransfer(cationID: cationID, anionID: anionID, electrons: moved))
+        }
+        let involved = Set(transfers.flatMap { [$0.cationID, $0.anionID] })
+        return IonFormation(atoms: atoms.filter { involved.contains($0.idAtom) }, bonds: bonds, transfers: transfers)
+    }
+
+    private func apply(_ plan: IonicPlan, undo: Bool = false) {
+        let sign = undo ? -1 : 1
+        for (id, change) in [(plan.cationID, plan.cationChange), (plan.anionID, plan.anionChange)] where change != 0 {
+            if let index = atoms.firstIndex(where: { $0.idAtom == id }) {
+                atoms[index] = atoms[index].withCharge(atoms[index].charge + sign * change)
+            }
+        }
+    }
+
+    //puts the electrons back when an ionic bond made this session is deleted. returns true if it did
+    @discardableResult
+    private func undoIonicTransfer(of bondID: Int) -> Bool {
+        guard let plan = ionicTransfers.removeValue(forKey: bondID) else { return false }
+        apply(plan, undo: true)
+        return true
+    }
+
+    //"Na gave 1 electron to Cl: now Na⁺ and Cl⁻"
+    private func describe(_ plan: IonicPlan) -> String {
+        guard let cation = atoms.first(where: { $0.idAtom == plan.cationID }),
+              let anion = atoms.first(where: { $0.idAtom == plan.anionID }) else { return "Added an ionic bond" }
+        let moved = max(plan.cationChange, -plan.anionChange)
+        let ions = "\(Elements.label(for: cation)) and \(Elements.label(for: anion))"
+        if plan.cationChange > 0 && plan.anionChange < 0 {
+            return "\(cation.name) gave \(moved) electron\(moved == 1 ? "" : "s") to \(anion.name): now \(ions)"
+        }
+        return "Ionic bond between \(ions)"
     }
 
     // MARK: - validate + save
@@ -796,6 +1063,9 @@ class MoleculeBuilderVM: ObservableObject {
         bonds = []
         selectedAtomIDsForBonding = []
         isDeleteMode = false
+        chargeTool = nil
+        ionicTransfers = [:]
+        ionFormationPopup = nil
         moleculeChanged()
         statusMessage = "Cleared. Add an element to start again"
     }

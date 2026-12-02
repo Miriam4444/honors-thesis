@@ -211,3 +211,73 @@ enum Elements {
         return brightness > 0.6 ? .black : .white
     }
 }
+
+// MARK: - ions (for ionic bonds)
+
+extension Elements {
+    //metals: everything left of the periodic table's "staircase" (plus the lanthanides/actinides)
+    static func isMetal(_ symbol: String) -> Bool {
+        guard symbol != "H", let element = info(for: symbol) else { return false }
+        switch element.group {
+        case 1, 2, 3...12: return true
+        default: return ["Al", "Ga", "In", "Tl", "Sn", "Pb", "Bi"].contains(symbol)
+        }
+    }
+
+    //nonmetals that pick up electrons to become negative ions (Cl -> Cl-, O -> O2-, H -> H- in NaH).
+    //carbon isn't here: it shares electrons (covalent) instead of taking them
+    static let anionFormers: Set<String> = ["H", "N", "O", "F", "P", "S", "Cl", "Se", "Br", "I"]
+
+    //how many electrons a metal usually gives away (its usual + charge).
+    //transition metals can have more than one (Fe2+ / Fe3+), so they get a common one and the
+    //student can fix it with the + / - charge tools
+    static func usualCationCharge(_ symbol: String) -> Int {
+        switch symbol {
+        case "Ag", "Tl": return 1
+        case "Al", "Ga", "In", "Bi", "Sc", "Y", "La", "Cr", "Au": return 3
+        default:
+            guard let element = info(for: symbol) else { return 0 }
+            switch element.group {
+            case 1: return 1
+            case 2: return 2
+            case 3: return 3   //(includes the lanthanides/actinides)
+            default: return 2  //most transition metals (and Sn, Pb)
+            }
+        }
+    }
+
+    //"" for 0, "⁺" for +1, "²⁻" for -2 ...
+    static func chargeText(_ charge: Int) -> String {
+        guard charge != 0 else { return "" }
+        let superscripts = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"]
+        let size = abs(charge) == 1 ? "" : String(abs(charge)).compactMap { Int(String($0)) }.map { superscripts[$0] }.joined()
+        return size + (charge > 0 ? "⁺" : "⁻")
+    }
+
+    //what's written on an atom: "Na", "Na⁺", "O²⁻"
+    static func label(for atom: Atom) -> String {
+        atom.name + chargeText(atom.charge)
+    }
+}
+
+// MARK: - electronegativity (Pauling scale)
+
+extension Elements {
+    //how strongly an atom pulls on shared electrons. the bigger the difference between two atoms,
+    //the more the electrons get pulled all the way over (ionic) instead of shared (covalent)
+    static let electronegativity: [String: Double] = [
+        "H": 2.20, "Li": 0.98, "Be": 1.57, "B": 2.04, "C": 2.55, "N": 3.04, "O": 3.44, "F": 3.98,
+        "Na": 0.93, "Mg": 1.31, "Al": 1.61, "Si": 1.90, "P": 2.19, "S": 2.58, "Cl": 3.16,
+        "K": 0.82, "Ca": 1.00, "Sc": 1.36, "Ti": 1.54, "V": 1.63, "Cr": 1.66, "Mn": 1.55, "Fe": 1.83,
+        "Co": 1.88, "Ni": 1.91, "Cu": 1.90, "Zn": 1.65, "Ga": 1.81, "Ge": 2.01, "As": 2.18, "Se": 2.55, "Br": 2.96,
+        "Rb": 0.82, "Sr": 0.95, "Y": 1.22, "Zr": 1.33, "Ag": 1.93, "Cd": 1.69, "In": 1.78, "Sn": 1.96,
+        "Sb": 2.05, "Te": 2.10, "I": 2.66, "Cs": 0.79, "Ba": 0.89, "La": 1.10, "Pt": 2.28, "Au": 2.54,
+        "Hg": 2.00, "Tl": 1.62, "Pb": 2.33, "Bi": 2.02,
+    ]
+
+    //the electronegativity difference between two elements (nil if we don't have a value for one of them)
+    static func electronegativityDifference(_ a: String, _ b: String) -> Double? {
+        guard let x = electronegativity[a], let y = electronegativity[b] else { return nil }
+        return abs(x - y)
+    }
+}

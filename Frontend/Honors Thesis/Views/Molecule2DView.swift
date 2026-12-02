@@ -147,8 +147,9 @@ struct Molecule2DView: View {
 
     private func atomCircle(_ atom: Atom) -> some View {
         let isSelected = viewModel.selectedAtomIDsForBonding.contains(atom.idAtom)
-        return Text(atom.name)
+        return Text(Elements.label(for: atom)) //"Na⁺", "O²⁻"... (charges show as superscripts)
             .font(.headline)
+            .minimumScaleFactor(0.6) //so "Mg²⁺" still fits in the circle
             .foregroundStyle(labelColor(for: atom.name))
             .frame(width: atomDiameter, height: atomDiameter)
             .background(Circle().fill(isSelected ? Color.yellow : color(for: atom.name)))
@@ -200,9 +201,18 @@ struct Molecule2DView: View {
         //a direction sideways to the bond to space out double and triple lines
         let side = CGPoint(x: -dy / length, y: dx / length)
 
+        //ionic: one dashed line (an attraction between ions, not shared electrons)
+        if bond.bondType == .ionic {
+            var path = Path()
+            path.move(to: start)
+            path.addLine(to: end)
+            context.stroke(path, with: .color(.gray), style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 7]))
+            return
+        }
+
         let lineCount: Int
         switch bond.bondType {
-        case .single: lineCount = 1
+        case .single, .ionic: lineCount = 1
         case .double: lineCount = 2
         case .triple: lineCount = 3
         }

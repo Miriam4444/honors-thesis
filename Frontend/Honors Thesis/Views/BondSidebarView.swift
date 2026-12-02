@@ -17,12 +17,12 @@ struct BondSidebarView: View {
         layout {
             Text("Bonds")
                 .font(.headline)
-            ForEach([BondType.single, .double, .triple], id: \.self) { type in
+            ForEach(BondType.covalent + [.ionic], id: \.self) { type in
                 Button {
                     viewModel.toggleBondType(type) // tap again to turn it off
                 } label: {
                     Text(type.rawValue.capitalized)
-                        .frame(width: 80, height: 44)
+                        .frame(width: axis == .vertical ? 80 : 66, height: 44) //a bit narrower in the iPhone row so all 4 fit
                         .background(viewModel.selectedBondType == type ? Color.green.opacity(0.4) : Color.gray.opacity(0.2))
                         .cornerRadius(8)
                 }

@@ -50,6 +50,10 @@ private enum SceneAssets {
     }()
     static let bondMaterial = SimpleMaterial(color: .gray, isMetallic: false)
     static let labelMaterial = UnlitMaterial(color: .black) //black letters on the light pane
+    //charge badges ("+", "2-") floating next to ions: the usual chemistry colors, red-ish for +, blue for -
+    static let positiveMaterial = UnlitMaterial(color: SimpleMaterial.Color(red: 1.0, green: 0.35, blue: 0.2, alpha: 1))
+    static let negativeMaterial = UnlitMaterial(color: SimpleMaterial.Color(red: 0.25, green: 0.55, blue: 1.0, alpha: 1))
+    static let ionicDashes = 6 //an ionic bond is drawn as this many short pieces (a dashed line)
     //the "paper" the flat diagram sits on
     static let paneMaterial = SimpleMaterial(color: SimpleMaterial.Color(white: 0.96, alpha: 1), roughness: 0.9, isMetallic: false)
 
@@ -383,7 +387,25 @@ struct Molecule3DView: View {
         }
         //on the diagram pane, double/triple lines spread out flat along the pane (side by side as you look at it)
         //instead of possibly lining up one behind the other
-        layoutBonds(in: root, positions: shown, thickness: thickness, trim: trim,
+        //ionic bonds in a Lewis diagram: the dashed line stops before the label AND its lone-pair dots,
+        //so it doesn't run through Cl-'s electrons
+        var bondTrim: [Int: (Float, Float)] = [:]
+        if kind == .lewis, progress > 0.5, let plane {
+            let fade = min(1, (progress - 0.5) * 2)
+            for bond in viewModel.bonds where bond.bondType == .ionic {
+                guard let a = shown[bond.idAtom1], let b = shown[bond.idAtom2],
+                      let atomA = viewModel.atoms.first(where: { $0.idAtom == bond.idAtom1 }),
+                      let atomB = viewModel.atoms.first(where: { $0.idAtom == bond.idAtom2 }) else { continue }
+                let dx = simd_dot(b - a, plane.right), dy = simd_dot(b - a, plane.up)
+                let length = (dx * dx + dy * dy).squareRoot()
+                guard length > 0.0001 else { continue }
+                bondTrim[bond.idBond] = (lewisClearance(atomA, dx / length, dy / length) * fade,
+                                         lewisClearance(atomB, -dx / length, -dy / length) * fade)
+            }
+        }
+        //on the diagram pane, double/triple lines spread out flat along the pane (side by side as you look at it)
+        //instead of possibly lining up one behind the other
+        layoutBonds(in: root, positions: shown, thickness: thickness, trim: trim, bondTrim: bondTrim,
                     facing: plane?.normal ?? SIMD3(0, 0, 1))
 
         // the pane the diagram flattens onto (fades in as the molecule flattens)
@@ -393,6 +415,9 @@ struct Molecule3DView: View {
 
         // electrons + labels
         addElectrons(to: root, shown: shown, progress: progress, kind: kind, plane: plane, skeletalIDs: skeletalIDs)
+        if progress < 0.5 {
+            addChargeBadges(to: root, shown: shown, progress: progress)
+        }
         if progress > 0.5, let plane {
             addLabels(to: root, shown: shown, progress: progress, kind: kind, plane: plane)
         }
@@ -498,7 +523,7 @@ struct Molecule3DView: View {
     private func hasLabel(_ atom: Atom, kind: DiagramKind, skeletalIDs: Set<Int>) -> Bool {
         switch kind {
         case .lewis: return true
-        case .bondLine: return atom.name != "C" && skeletalIDs.contains(atom.idAtom)
+        case .bondLine: return (atom.name != "C" || atom.charge != 0) && skeletalIDs.contains(atom.idAtom) //charged atoms always get written
         }
     }
 
@@ -559,9 +584,9 @@ struct Molecule3DView: View {
             let text: String
             switch kind {
             case .lewis:
-                text = atom.name
+                text = Elements.label(for: atom) //with its charge: Na⁺, Cl⁻
             case .bondLine:
-                text = atom.name + hydrogenSuffix(skeletal[atom.idAtom]?.hydrogens ?? 0)
+                text = atom.name + hydrogenSuffix(skeletal[atom.idAtom]?.hydrogens ?? 0) + Elements.chargeText(atom.charge)
             }
             let mesh = SceneAssets.labelMesh(for: text)
             let label = ModelEntity(mesh: mesh, materials: [SceneAssets.labelMaterial])
@@ -572,6 +597,27 @@ struct Molecule3DView: View {
             holder.orientation = plane.rotation
             holder.scale = SIMD3(repeating: grow)
             holder.addChild(label)
+            root.addChild(holder)
+        }
+    }
+
+    //a "+" / "2-" floating at the top right of each charged atom, always turned to face you.
+    //it shrinks away in the first half of the diagram morph (the diagram's labels show the charge after that)
+    private func addChargeBadges(to root: Entity, shown: [Int: SIMD3<Float>], progress: Float) {
+        let shrink = 1 - progress * 2
+        for atom in viewModel.atoms where atom.charge != 0 {
+            guard let position = shown[atom.idAtom] else { continue }
+            let size = abs(atom.charge) == 1 ? "" : "\(abs(atom.charge))"
+            let mesh = SceneAssets.labelMesh(for: size + (atom.charge > 0 ? "+" : "−"))
+            let badge = ModelEntity(mesh: mesh, materials: [atom.charge > 0 ? SceneAssets.positiveMaterial : SceneAssets.negativeMaterial])
+            //up and to the right of the ball, a little in front of it (the holder turns to face you, so this does too)
+            let r = SceneAssets.atomRadius
+            badge.position = SIMD3(r * 0.8, r * 0.8, r * 1.1) - mesh.bounds.center
+            let holder = Entity()
+            holder.position = position
+            holder.scale = SIMD3(repeating: shrink)
+            holder.components.set(BillboardComponent())
+            holder.addChild(badge)
             root.addChild(holder)
         }
     }
@@ -619,29 +665,95 @@ struct Molecule3DView: View {
                   !electrons.isEmpty else { continue }
             if kind == .bondLine && progress > 0 && !skeletalIDs.contains(atom.idAtom) { continue }
 
-            var bondDirections = neighborIDs(of: atom.idAtom).compactMap { shown[$0].map { $0 - center } }
+            //only covalent bonds take up a side: an ionic bond shares no electrons, so Cl- keeps all 4 sides (:Cl:)
+            let covalentNeighbors: [Int] = viewModel.bonds.compactMap { bond in
+                guard bond.bondType != .ionic else { return nil }
+                if bond.idAtom1 == atom.idAtom { return bond.idAtom2 }
+                if bond.idAtom2 == atom.idAtom { return bond.idAtom1 }
+                return nil
+            }
+            var bondDirections = covalentNeighbors.compactMap { shown[$0].map { $0 - center } }
             if flat, let plane {
                 //in the flat diagram, only the in-plane part of each bond direction matters
                 bondDirections = bondDirections.map { $0 - plane.normal * simd_dot($0, plane.normal) }
             }
             let ballRadius = SceneAssets.atomRadius * atomScale(atom, kind: kind, progress: progress, skeletalIDs: skeletalIDs)
-            let dots = ElectronLayout.dotPositions(
+            var dots = ElectronLayout.dotPositions(
                 center: center,
                 bondDirections: bondDirections,
                 electrons: electrons,
-                distance: max(ballRadius + 0.015, 0.032), //outside the ball, or around the letter in a Lewis drawing
+                distance: max(ballRadius + 0.015, 0.032), //outside the ball (the flat Lewis diagram adjusts this below)
                 pairSpacing: 0.019, //wide enough that the two outlined dots of a pair don't overlap
                 candidates: candidates,
-                sideways: toViewer
+                //flat diagram: spread each pair across the panel itself (not toward your head, which tilts
+                //the pair so its two dots line up in front of each other and look like one blob)
+                sideways: flat ? plane!.normal : toViewer
             )
+            if flat, let plane {
+                //Lewis diagram: put each group of dots just outside the label's box (so "Cl⁻" gets its
+                //left/right dots past the letters, and top/bottom ones close above and below)
+                let half = lewisLabelHalfSize(atom)
+                let groups = electrons.lonePairs + electrons.unpaired
+                let directions = ElectronLayout.spreadDirections(
+                    count: groups,
+                    avoiding: bondDirections.map { simd_length($0) > 0.00001 ? simd_normalize($0) : SIMD3(0, 1, 0) },
+                    candidates: candidates
+                )
+                dots = []
+                for (i, direction) in directions.enumerated() {
+                    let reach = boxReach(half, simd_dot(direction, plane.right), simd_dot(direction, plane.up)) + Self.lewisDotGap
+                    let spot = center + direction * reach
+                    if i < electrons.lonePairs {
+                        var across = simd_cross(direction, plane.normal)
+                        if simd_length(across) < 0.0001 { across = plane.right }
+                        across = simd_normalize(across) * 0.0085 //half the gap between the two dots of a pair
+                        dots.append(spot + across)
+                        dots.append(spot - across)
+                    } else {
+                        dots.append(spot)
+                    }
+                }
+            }
             for spot in dots {
-                let dot = ModelEntity(mesh: SceneAssets.dotMesh, materials: [SceneAssets.electronMaterial(for: atom.name)])
-                dot.addChild(ModelEntity(mesh: SceneAssets.dotOutlineMesh, materials: [SceneAssets.dotOutlineMaterial]))
+                //flat Lewis structure: plain black dots like the letters (textbook style).
+                //floating 3D molecule: the atom's color with a black ring, so you can tell whose electrons are whose
+                let dot: ModelEntity
+                if flat {
+                    dot = ModelEntity(mesh: SceneAssets.dotMesh, materials: [SceneAssets.labelMaterial])
+                } else {
+                    dot = ModelEntity(mesh: SceneAssets.dotMesh, materials: [SceneAssets.electronMaterial(for: atom.name)])
+                    dot.addChild(ModelEntity(mesh: SceneAssets.dotOutlineMesh, materials: [SceneAssets.dotOutlineMaterial]))
+                }
                 dot.position = spot
-                dot.scale = SIMD3(repeating: dotScale)
+                dot.scale = SIMD3(repeating: dotScale * (flat ? 0.8 : 1)) //a bit smaller in the diagram, like a textbook
                 root.addChild(dot)
             }
         }
+    }
+
+    // MARK: - Lewis diagram spacing
+
+    //how far outside a label's box the dots sit
+    private static let lewisDotGap: Float = 0.009
+
+    //half the width / height of an atom's label in the Lewis diagram ("Cl⁻" is wider than "H")
+    private func lewisLabelHalfSize(_ atom: Atom) -> SIMD2<Float> {
+        let size = SceneAssets.labelMesh(for: Elements.label(for: atom)).bounds.extents
+        return SIMD2(size.x / 2, size.y / 2)
+    }
+
+    //distance from a label's center to the edge of its box, going in direction (dx, dy) on the pane
+    private func boxReach(_ half: SIMD2<Float>, _ dx: Float, _ dy: Float) -> Float {
+        let toSide = abs(dx) > 0.0001 ? half.x / abs(dx) : .infinity
+        let toTopOrBottom = abs(dy) > 0.0001 ? half.y / abs(dy) : .infinity
+        return min(toSide, toTopOrBottom)
+    }
+
+    //where an ionic bond's dashed line should stop next to this atom: past its label, and past its
+    //dots too if it has any (Cl- does, Na+ doesn't)
+    private func lewisClearance(_ atom: Atom, _ dx: Float, _ dy: Float) -> Float {
+        let hasDots = !(ElectronLayout.count(for: atom, bonds: viewModel.bonds)?.isEmpty ?? true)
+        return boxReach(lewisLabelHalfSize(atom), dx, dy) + (hasDots ? Self.lewisDotGap + 0.014 : 0.008)
     }
 
     //direction from the molecule toward you (used so electron pairs look like ":" from where you stand)
@@ -862,6 +974,7 @@ struct Molecule3DView: View {
         case .single: return 1
         case .double: return 2
         case .triple: return 3
+        case .ionic: return SceneAssets.ionicDashes //(pieces of one dashed line, not side-by-side lines)
         }
     }
 
@@ -871,6 +984,7 @@ struct Molecule3DView: View {
     //trim = how much to cut off each end (by atom id), so bonds don't overlap a diagram label
     //facing = direction toward the viewer, so double/triple lines spread out side by side instead of lining up behind each other
     private func layoutBonds(in root: Entity, positions: [Int: SIMD3<Float>]? = nil, thickness: [Int: Float] = [:], trim: [Int: Float] = [:],
+                             bondTrim: [Int: (Float, Float)] = [:],
                              facing: SIMD3<Float> = SIMD3(0, 0, 1), lineSpacing: Float = 0.018) {
         for bond in viewModel.bonds {
             let fullStart = positions?[bond.idAtom1] ?? root.findEntity(named: "atom-\(bond.idAtom1)")?.position
@@ -879,12 +993,25 @@ struct Molecule3DView: View {
             var start = fullStart
             var end = fullEnd
             let length = simd_length(fullEnd - fullStart)
-            let cut1 = trim[bond.idAtom1] ?? 0
-            let cut2 = trim[bond.idAtom2] ?? 0
+            //(a bond-specific trim, like an ionic bond clearing the dots, wins over the per-atom one)
+            let cut1 = bondTrim[bond.idBond]?.0 ?? trim[bond.idAtom1] ?? 0
+            let cut2 = bondTrim[bond.idBond]?.1 ?? trim[bond.idAtom2] ?? 0
             if length > cut1 + cut2 + 0.005 {
                 let direction = (fullEnd - fullStart) / length
                 start += direction * cut1
                 end -= direction * cut2
+            }
+            if bond.bondType == .ionic {
+                //dashed: each piece covers part of the way, with gaps in between
+                let dashes = SceneAssets.ionicDashes
+                for dash in 0..<dashes {
+                    guard let piece = root.findEntity(named: "bond-\(bond.idBond)-\(dash)") else { continue }
+                    let from = start + (end - start) * ((Float(dash) + 0.25) / Float(dashes))
+                    let to = start + (end - start) * ((Float(dash) + 0.75) / Float(dashes))
+                    place(piece, from: from, to: to, line: 0, of: 1, thickness: thickness[bond.idBond] ?? 1,
+                          facing: facing, spacing: lineSpacing)
+                }
+                continue
             }
             let count = lineCount(for: bond.bondType)
             for line in 0..<count {
