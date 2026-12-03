@@ -59,6 +59,13 @@ class MoleculeBuilderVM: ObservableObject {
     private var validationRun = 0 //bumps on every edit so an old result can't unlock save
     @Published var isDeleteMode = false //when on, tapping an atom or bond removes it
     @Published var chargeTool: Int? = nil
+    //"Metallic" mode: tapping a metal atom shows its metallic bonding (the electron sea)
+    @Published var isMetallicMode = false
+    //which metal's metallic bonding is showing right now (nil = closed)
+    @Published var metallicElement: String? = nil
+    //which metal has been saved to the database this session (or was opened from Home), so its Save button says "Saved"
+    @Published var savedMetal: String? = nil
+    @Published var isSavingMetal = false
     //the electron-transfer animation that pops up right after you make an ionic bond (nil = not showing)
     @Published var ionFormationPopup: IonFormation? = nil //+1 or -1 when the "+" / "-" charge tool is on: tapping an atom changes its charge
     @Published var showNotesPanel = false //the notes panel next to the sidebar (vision pro)
@@ -297,6 +304,9 @@ class MoleculeBuilderVM: ObservableObject {
         chargeTool = nil
         ionicTransfers = [:]
         ionFormationPopup = nil
+        isMetallicMode = false
+        metallicElement = nil
+        savedMetal = nil
         showNotesPanel = false
         showDiagramPanel = false
         panelOffsets = [:]
@@ -329,6 +339,11 @@ class MoleculeBuilderVM: ObservableObject {
             nextAtomID = (atoms.map { $0.idAtom }.max() ?? 0) + 1
             nextBondID = (bonds.map { $0.idBond }.max() ?? 0) + 1
             statusMessage = "Opened \(molecule.name)"
+            //a saved metal: bring its metallic bonding (ions + electron sea) right back up
+            if let metal = molecule.metal {
+                savedMetal = metal
+                metallicElement = metal
+            }
         } catch {
             statusMessage = "Couldn't open it: \(error.localizedDescription)"
         }
@@ -433,6 +448,7 @@ class MoleculeBuilderVM: ObservableObject {
             selectedBondType = type
             isDeleteMode = false //can't be bonding and deleting at the same time
             chargeTool = nil
+            isMetallicMode = false
             statusMessage = type == .ionic
                 ? "Ionic bond: tap a metal (or + ion) and a nonmetal (or - ion)"
                 : "\(type.rawValue.capitalized) bond: tap two atoms to connect them"
@@ -446,6 +462,8 @@ class MoleculeBuilderVM: ObservableObject {
         guard !isShowingDiagram else { return } //no editing while it's a diagram
         if isDeleteMode {
             deleteAtom(atomID)
+        } else if isMetallicMode {
+            showMetallicBonding(forAtom: atomID)
         } else if let chargeTool {
             changeCharge(of: atomID, by: chargeTool)
         } else {
@@ -468,6 +486,7 @@ class MoleculeBuilderVM: ObservableObject {
         if isDeleteMode {
             selectedBondType = nil //turn bond mode off so taps don't get confused
             chargeTool = nil
+            isMetallicMode = false
             selectedAtomIDsForBonding = []
             statusMessage = "Delete mode: tap an atom or bond to remove it"
         } else {
@@ -541,6 +560,17 @@ class MoleculeBuilderVM: ObservableObject {
             return
         }
 
+        //two metals don't share or hand over electrons with each other: they pool them into an
+        //electron sea. so instead of making a bond, show what metallic bonding looks like
+        if let a = atoms.first(where: { $0.idAtom == first }), let b = atoms.first(where: { $0.idAtom == second }),
+           Elements.isMetal(a.name), Elements.isMetal(b.name) {
+            metallicElement = a.name
+            statusMessage = a.name == b.name
+                ? "Metal atoms pool their electrons into a shared sea instead of making bonds between two atoms. Here's metallic bonding in \(a.name)"
+                : "\(a.name) and \(b.name) together make an alloy, held by metallic bonding. Here's metallic bonding in \(a.name)"
+            return
+        }
+
         //covalent bond between a metal and a nonmetal: is it really ionic? (electronegativity difference)
         var partlyIonicHint: String? = nil
         if bondType != .ionic {
@@ -586,6 +616,65 @@ class MoleculeBuilderVM: ObservableObject {
         }
     }
 
+    // MARK: - metallic bonding
+
+    //the Metallic button: tap again to turn it off. like the bond buttons, it changes what tapping an atom does
+    func toggleMetallicMode() {
+        isMetallicMode.toggle()
+        if isMetallicMode {
+            selectedBondType = nil
+            isDeleteMode = false
+            chargeTool = nil
+            selectedAtomIDsForBonding = []
+            statusMessage = "Metallic bonding: tap a metal atom (like Na, Fe or Cu)"
+        } else {
+            statusMessage = "Metallic mode off"
+        }
+    }
+
+    func showMetallicBonding(forAtom atomID: Int) {
+        guard let atom = atoms.first(where: { $0.idAtom == atomID }) else { return }
+        guard Elements.isMetal(atom.name) else {
+            statusMessage = "\(atom.name) isn't a metal, so it doesn't do metallic bonding. Tap a metal atom"
+            return
+        }
+        metallicElement = atom.name
+        statusMessage = "Metallic bonding in \(atom.name)"
+    }
+
+    func closeMetallicBonding() {
+        metallicElement = nil
+    }
+
+    //saves a metal to "my molecules" as its own entry, like "Sodium (metal)": one atom of it, plus the
+    //metal column set, so opening it from Home brings the lattice back. metals skip Validate
+    //(there's no molecule for RDKit to check), so this doesn't need a passing validation
+    func saveMetal(_ symbol: String) {
+        guard !isSavingMetal else { return }
+        let name = "\(Elements.info(for: symbol)?.name ?? symbol) (metal)"
+        isSavingMetal = true
+        Task {
+            do {
+                _ = try await MoleculeService.save(
+                    existingMoleculeID: nil, //always its own new entry, separate from whatever you're building
+                    name: name,
+                    userID: currentUserID,
+                    atoms: [Atom(idAtom: 1, idMolecule: nil, name: symbol, xcoord: 0, ycoord: 0, zcoord: 0)],
+                    bonds: [],
+                    oldAtomDBIDs: [],
+                    oldBondDBIDs: [],
+                    pendingNotes: [],
+                    metal: symbol
+                )
+                savedMetal = symbol
+                statusMessage = "Saved \"\(name)\" to your molecules"
+            } catch {
+                statusMessage = "Couldn't save the metal: \(error.localizedDescription)"
+            }
+            isSavingMetal = false
+        }
+    }
+
     // MARK: - charges + ionic bonds
 
     //the + / - tools: tap again to turn off. like delete mode, it changes what tapping an atom does
@@ -597,6 +686,7 @@ class MoleculeBuilderVM: ObservableObject {
             chargeTool = change
             selectedBondType = nil
             isDeleteMode = false
+            isMetallicMode = false
             selectedAtomIDsForBonding = []
             statusMessage = change > 0 ? "Tap an atom to add + charge" : "Tap an atom to add - charge"
         }
@@ -1066,6 +1156,9 @@ class MoleculeBuilderVM: ObservableObject {
         chargeTool = nil
         ionicTransfers = [:]
         ionFormationPopup = nil
+        isMetallicMode = false
+        metallicElement = nil
+        savedMetal = nil
         moleculeChanged()
         statusMessage = "Cleared. Add an element to start again"
     }

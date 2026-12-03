@@ -164,7 +164,8 @@ struct MoleculeService {
         bonds: [Bond],
         oldAtomDBIDs: [Int],
         oldBondDBIDs: [Int],
-        pendingNotes: [MolNote]
+        pendingNotes: [MolNote],
+        metal: String? = nil //set when saving a metal (metallic bonding)
     ) async throws -> SaveResult {
 
         //1. molecule itself
@@ -172,7 +173,7 @@ struct MoleculeService {
         if let existingMoleculeID {
             let _: MessageResponse = try await APIClient.put(
                 "molecules/\(existingMoleculeID)",
-                body: MoleculeUpdate(name: name)
+                body: MoleculeUpdate(name: name, metal: metal)
             )
             // bonds first, because bonds point at atoms
             for bondID in oldBondDBIDs {
@@ -185,7 +186,7 @@ struct MoleculeService {
         } else {
             let created: MoleculeCreatedResponse = try await APIClient.post(
                 "molecules",
-                body: MoleculeCreate(idUser: userID, name: name)
+                body: MoleculeCreate(idUser: userID, name: name, metal: metal)
             )
             moleculeID = created.idMolecule
         }

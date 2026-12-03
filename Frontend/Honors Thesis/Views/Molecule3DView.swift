@@ -31,6 +31,7 @@ private class SceneState {
     var diagramPlane: DiagramPlane?
     var paneMesh: MeshResource?
     var paneSize: SIMD2<Float>?
+    var metalElement: String? //which metal's lattice is in the room right now (vision pro)
 }
 
 //meshes + materials are made once and reused, because the scene gets rebuilt every frame while it morphs
@@ -173,6 +174,14 @@ struct Molecule3DView: View {
             }
 
             #if os(visionOS)
+            //metallic bonding: a metal's lattice floats here, to the right of your molecule, when you pick one
+            if isImmersive {
+                let metal = Entity()
+                metal.name = "metal-holder"
+                metal.position = SIMD3(0.55, 1.25, -0.95)
+                content.add(metal)
+            }
+
             //the floating panels (sidebar + notes) that follow your head around
             if isImmersive {
                 let hud = makeHUD()
@@ -187,6 +196,20 @@ struct Molecule3DView: View {
             let hud = content.entities.first(where: { $0.name == "hud" })
             hud?.findEntity(named: "panel-notes")?.isEnabled = viewModel.showNotesPanel
             hud?.findEntity(named: "panel-diagram")?.isEnabled = viewModel.showDiagramPanel
+            hud?.findEntity(named: "panel-metal")?.isEnabled = viewModel.metallicElement != nil
+
+            //metallic bonding: swap the lattice in the room when a different metal is picked (or remove it)
+            if let metal = content.entities.first(where: { $0.name == "metal-holder" }),
+               sceneState.metalElement != viewModel.metallicElement {
+                sceneState.metalElement = viewModel.metallicElement
+                metal.children.removeAll()
+                if let symbol = viewModel.metallicElement {
+                    let spacing: Float = 0.09
+                    let lattice = MetalLattice.make(symbol, spacing: spacing)
+                    metal.addChild(lattice)
+                    MetalLattice.startElectronSea(in: lattice, spacing: spacing)
+                }
+            }
             for (name, home) in Self.panelHomes {
                 guard let panel = hud?.findEntity(named: name) else { continue }
                 //its home spot + however far you've dragged it
@@ -895,6 +918,7 @@ struct Molecule3DView: View {
     private static let panelHomes: [String: SIMD3<Float>] = [
         "panel-sidebar": SIMD3(-0.42, -0.05, -0.9), //left
         "panel-diagram": SIMD3(0, -0.25, -0.6),     //low and close, in front of the molecule's diagram pane
+        "panel-metal": SIMD3(0.45, -0.3, -0.75),    //low right, under the metal lattice
     ]
 
     //a panel you can drag: the SwiftUI view with a GrabBar on top (on top so it's always easy to reach,
@@ -962,6 +986,16 @@ struct Molecule3DView: View {
         )
         diagram.isEnabled = viewModel.showDiagramPanel
         hud.addChild(diagram)
+
+        //low right: what metallic bonding is, for the metal lattice floating in the room (hidden until you pick a metal)
+        let metal = makeDraggablePanel(
+            named: "panel-metal",
+            view: MetallicInfoPanel(viewModel: viewModel)
+                .glassBackgroundEffect(),
+            orientation: simd_quatf(angle: -0.35, axis: [0, 1, 0]) * simd_quatf(angle: -0.25, axis: [1, 0, 0])
+        )
+        metal.isEnabled = viewModel.metallicElement != nil
+        hud.addChild(metal)
 
         return hud
     }

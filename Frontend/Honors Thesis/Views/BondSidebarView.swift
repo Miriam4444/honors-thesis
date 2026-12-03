@@ -13,8 +13,19 @@ struct BondSidebarView: View {
     var axis: Axis = .vertical
 
     var body: some View {
+        if axis == .horizontal {
+            //iPhone: the row scrolls sideways, since 5 buttons don't fit across
+            ScrollView(.horizontal, showsIndicators: false) {
+                buttons
+            }
+        } else {
+            buttons
+        }
+    }
+
+    private var buttons: some View {
         let layout = axis == .vertical ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-        layout {
+        return layout {
             Text("Bonds")
                 .font(.headline)
             ForEach(BondType.covalent + [.ionic], id: \.self) { type in
@@ -28,7 +39,17 @@ struct BondSidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
+            //metallic: a mode, not a bond between two atoms. tap a metal to see its electron sea
+            Button {
+                viewModel.toggleMetallicMode()
+            } label: {
+                Text("Metallic")
+                    .frame(width: 80, height: 44)
+                    .background(viewModel.isMetallicMode ? Color.green.opacity(0.4) : Color.gray.opacity(0.2))
+                    .cornerRadius(8)
+            }
+            .buttonStyle(.plain)
+            if axis == .vertical { Spacer() }
         }
         .padding(axis == .vertical ? 16 : 8)
         .frame(width: axis == .vertical ? 120 : nil)

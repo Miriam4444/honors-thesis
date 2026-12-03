@@ -41,7 +41,6 @@ struct BuilderSidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if showsMoleculeControls {
-                IonFormationPopup(viewModel: viewModel) //vision pro: the electron-transfer animation shows up here
                 moleculeControls
                 Divider()
                 sectionTitle("Edit")
@@ -103,6 +102,20 @@ struct BuilderSidebarView: View {
                 .font(.callout)
                 .frame(width: 180, height: 36)
                 .background(viewModel.selectedBondType == .ionic ? Color.green.opacity(0.45) : Color.gray.opacity(0.2))
+                .cornerRadius(8)
+            }
+            .buttonStyle(.plain)
+            //metallic: not a bond between two atoms, so it's a mode: tap a metal to see its electron sea
+            Button {
+                viewModel.toggleMetallicMode()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "circle.grid.3x3.fill").font(.caption)
+                    Text("Metallic")
+                }
+                .font(.callout)
+                .frame(width: 180, height: 36)
+                .background(viewModel.isMetallicMode ? Color.green.opacity(0.45) : Color.gray.opacity(0.2))
                 .cornerRadius(8)
             }
             .buttonStyle(.plain)

@@ -41,7 +41,8 @@ struct HomeView: View {
                             showBuilder = true
                         }
                     } label: {
-                        Label(molecule.name, systemImage: "atom")
+                        //saved metals get a grid icon (their crystal lattice), molecules get the atom
+                        Label(molecule.name, systemImage: molecule.metal == nil ? "atom" : "circle.grid.3x3.fill")
                     }
                 }
             }

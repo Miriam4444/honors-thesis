@@ -51,6 +51,17 @@ struct MoleculeBuilderView: View {
         .sheet(isPresented: $showAddNote) {
             AddNoteSheet(viewModel: viewModel)
         }
+        #if !os(visionOS)
+        //metallic bonding (a metal's ions + electron sea). vision pro shows it in the room instead
+        .sheet(isPresented: Binding(
+            get: { viewModel.metallicElement != nil },
+            set: { if !$0 { viewModel.closeMetallicBonding() } }
+        )) {
+            if let symbol = viewModel.metallicElement {
+                MetallicBondingSheet(viewModel: viewModel, symbol: symbol)
+            }
+        }
+        #endif
         //TODO: swap this for a real info screen once the backend validation sends structure info
         .alert("Molecule info", isPresented: $showInfo) {
             Button("OK", role: .cancel) {}
