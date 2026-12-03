@@ -3,10 +3,10 @@ from sqlalchemy.orm import relationship
 from database import Base
 
 class Atom(Base):
-    __tablename__ = "Atom"
+    __tablename__ = "atom"
 
     idAtom = Column(Integer, primary_key=True, index=True)
-    idMolecule = Column(Integer, ForeignKey("Molecule.idMolecule"))
+    idMolecule = Column(Integer, ForeignKey("molecule.idMolecule"))
     name = Column(String(45), nullable=False)
     xcoord = Column(Float, nullable=False)
     ycoord = Column(Float, nullable=False)

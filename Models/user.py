@@ -3,7 +3,7 @@ from sqlalchemy.orm import relationship
 from database import Base
 
 class User(Base):
-    __tablename__ = "User"
+    __tablename__ = "user"  # lowercase: Windows MySQL saves table names lowercase, and Linux cares about capitals
 
     idUser = Column(Integer, primary_key=True, index=True)
     username = Column(String(45), unique=True)
