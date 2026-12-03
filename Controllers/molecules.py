@@ -21,7 +21,8 @@ def create_molecule(molecule: MoleculeCreate):
     try:
         new_molecule = Molecule(
             name=molecule.name,
-            idUser=molecule.idUser
+            idUser=molecule.idUser,
+            metal=molecule.metal
         )
         db.add(new_molecule)
         db.commit()
@@ -35,7 +36,7 @@ def get_molecules(user_id: int):
     db = SessionLocal()
     try:
         molecules = db.query(Molecule).filter(Molecule.idUser == user_id).all()
-        return [{"idMolecule": m.idMolecule, "name": m.name, "idUser": m.idUser} for m in molecules]
+        return [{"idMolecule": m.idMolecule, "name": m.name, "idUser": m.idUser, "metal": m.metal} for m in molecules]
     finally:
         db.close()
 
@@ -47,6 +48,7 @@ def update_molecule(molecule_id: int, molecule: MoleculeUpdate):
         if not existing_molecule:
             return {"message": "Molecule not found"}
         existing_molecule.name = molecule.name
+        existing_molecule.metal = molecule.metal
         db.commit()
         return {"message": "Molecule updated!"}
     finally:

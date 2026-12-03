@@ -22,6 +22,7 @@ class UserOut(UserBase):
 class MoleculeBase(BaseModel):
     name: str
     idUser: int
+    metal: str | None = None  # "Na", "Cu"... for a saved metal (metallic bonding); None for a normal molecule
 
 class MoleculeCreate(MoleculeBase):
     pass
@@ -29,6 +30,7 @@ class MoleculeCreate(MoleculeBase):
 #updating molecules
 class MoleculeUpdate(BaseModel):
     name: str
+    metal: str | None = None
 
 #gets sent back to frontend
 class MoleculeOut(MoleculeBase):
